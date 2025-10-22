@@ -1,0 +1,139 @@
+-- BrainrotManager.lua (Server-side) - Auto-collect seguro e admin-only transfer
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+-- RemoteEvents (cria se não existir)
+local remotes = ReplicatedStorage:FindFirstChild("RemoteEvents")
+if not remotes then
+    remotes = Instance.new("Folder", ReplicatedStorage)
+    remotes.Name = "RemoteEvents"
+end
+
+local RequestAdminAction = remotes:FindFirstChild("RequestAdminAction")
+if not RequestAdminAction then
+    RequestAdminAction = Instance.new("RemoteEvent", remotes)
+    RequestAdminAction.Name = "RequestAdminAction"
+end
+
+-- Config
+local BASE_PART = workspace:WaitForChild("Base") -- parte que representa a base
+local BASE_SPAWN = workspace:FindFirstChild("BaseSpawn") -- opcional: onde teleportar
+local BRAINROT_FOLDER = workspace:FindFirstChild("Brainrots") or Instance.new("Folder", workspace)
+BRAINROT_FOLDER.Name = "Brainrots"
+
+-- Admins (coloque apenas UserIds de administradores do seu servidor)
+local ADMINS = {
+    [12345678] = true, -- substitua pelo seu userId
+}
+
+local function isAdmin(player)
+    return ADMINS[player.UserId] == true
+end
+
+-- Leaderstats simples para contar Brainrots coletados
+local function setupLeaderstats(player)
+    local stats = Instance.new("Folder")
+    stats.Name = "leaderstats"
+    stats.Parent = player
+
+    local collected = Instance.new("IntValue")
+    collected.Name = "BrainrotsCollected"
+    collected.Value = 0
+    collected.Parent = stats
+end
+
+Players.PlayerAdded:Connect(function(player)
+    setupLeaderstats(player)
+end)
+
+-- Marca Brainrot como coletado (evita duplo-collect)
+local function collectBrainrotForPlayer(brainrot, player)
+    if not brainrot or not brainrot.Parent then return false end
+    if brainrot:GetAttribute("Collected") then return false end
+
+    brainrot:SetAttribute("Collected", true)
+    -- opcional: mover para um folder de coletados ou destruir
+    -- brainrot:Destroy()
+    -- sinal visual: mudar cor/ancorar/desativar
+    if brainrot:IsA("BasePart") then
+        brainrot.Transparency = 0.6
+        brainrot.CanCollide = false
+        brainrot.Anchored = true
+        brainrot.Name = brainrot.Name .. "_collected_by_" .. player.Name
+    end
+
+    -- incrementa leaderstat
+    if player:FindFirstChild("leaderstats") and player.leaderstats:FindFirstChild("BrainrotsCollected") then
+        player.leaderstats.BrainrotsCollected.Value = player.leaderstats.BrainrotsCollected.Value + 1
+    end
+
+    return true
+end
+
+-- Auto-collect quando jogador entra na base
+local baseTouched = {}
+local function onBaseTouched(other)
+    local character = other.Parent
+    if not character then return end
+    local player = Players:GetPlayerFromCharacter(character)
+    if not player then return end
+
+    -- Debounce por jogador para evitar chamadas repetidas
+    if baseTouched[player] then return end
+    baseTouched[player] = true
+
+    -- Coleta todos os Brainrots disponíveis (server-side)
+    for _, br in ipairs(BRAINROT_FOLDER:GetChildren()) do
+        collectBrainrotForPlayer(br, player)
+    end
+
+    -- Teleporta o jogador para a base spawn se existir
+    if BASE_SPAWN and character:FindFirstChild("HumanoidRootPart") then
+        local hrp = character.HumanoidRootPart
+        hrp.CFrame = BASE_SPAWN.CFrame + Vector3.new(0, 3, 0)
+    else
+        -- teleporta para a posição do BASE_PART se não houver spawn definido
+        if BASE_PART and character:FindFirstChild("HumanoidRootPart") then
+            local hrp = character.HumanoidRootPart
+            hrp.CFrame = BASE_PART.CFrame + Vector3.new(0, 5, 0)
+        end
+    end
+
+    -- desbloqueia debounce após 1.5s (ajuste se quiser)
+    delay(1.5, function()
+        baseTouched[player] = nil
+    end)
+end
+
+-- conecta Touch da Base (assume que BASE_PART é um BasePart)
+if BASE_PART and BASE_PART:IsA("BasePart") then
+    BASE_PART.Touched:Connect(onBaseTouched)
+else
+    warn("Base part não encontrada ou não é BasePart: verifique workspace.Base")
+end
+
+-- Admin action: transferir todos os Brainrots para o admin (server-side, admin only)
+-- actionArgs: table {action = "TRANSFER_ALL_TO_ADMIN"}
+RequestAdminAction.OnServerEvent:Connect(function(player, actionArgs)
+    if not isAdmin(player) then
+        warn("Jogador tentou ação admin sem permissão: "..player.Name)
+        return
+    end
+    if not actionArgs or type(actionArgs.action) ~= "string" then return end
+
+    if actionArgs.action == "TRANSFER_ALL_TO_ADMIN" then
+        for _, br in ipairs(BRAINROT_FOLDER:GetChildren()) do
+            collectBrainrotForPlayer(br, player)
+        end
+        -- opcional: teleport admin para a base spawn
+        if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            local hrp = player.Character.HumanoidRootPart
+            if BASE_SPAWN then
+                hrp.CFrame = BASE_SPAWN.CFrame + Vector3.new(0,3,0)
+            elseif BASE_PART then
+                hrp.CFrame = BASE_PART.CFrame + Vector3.new(0,5,0)
+            end
+        end
+    end
+end)
